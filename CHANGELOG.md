@@ -43,6 +43,10 @@ All user-visible changes are documented here. Versions follow Semantic Versionin
 - Replaying conversation history to Anthropic-compatible endpoints no longer crashes on tool arguments that are not valid JSON.
 - `/config` uses pickers for the permission mode and plan, so invalid values can no longer be saved.
 
+### Security
+
+- Update dependencies to resolve published advisories in `zod` (memory exhaustion on oversized collections), and in `proxy-addr`, `fast-uri`, `hono`, `qs` and `ip-address` pulled in by the MCP SDK. The minimum `zod` version is now 4.6.6.
+
 ## [1.1.4] - 2026-09-13
 
 - Continue multi-step tasks automatically when a model reaches its output-token limit.
