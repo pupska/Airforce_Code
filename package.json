@@ -4,11 +4,11 @@
   "description": "A permission-aware coding agent for the api.airforce API",
   "repository": {
     "type": "git",
-    "url": "https://github.com/rezootje/Airforce_Code.git"
+    "url": "https://github.com/pupska/Airforce_Code.git"
   },
-  "homepage": "https://github.com/rezootje/Airforce_Code#readme",
+  "homepage": "https://github.com/pupska/Airforce_Code#readme",
   "bugs": {
-    "url": "https://github.com/rezootje/Airforce_Code/issues"
+    "url": "https://github.com/pupska/Airforce_Code/issues"
   },
   "type": "module",
   "license": "MIT",

@@ -43,6 +43,11 @@ All user-visible changes are documented here. Versions follow Semantic Versionin
 - Replaying conversation history to Anthropic-compatible endpoints no longer crashes on tool arguments that are not valid JSON.
 - `/config` uses pickers for the permission mode and plan, so invalid values can no longer be saved.
 
+### Release
+
+- Point package repository metadata at `pupska/Airforce_Code`, the repository that now builds and publishes the package, so npm provenance verification matches.
+- The publish workflow now checks the tag, changelog and repository metadata, runs the full verification suite and dependency audit, then publishes with provenance.
+
 ### Security
 
 - Update dependencies to resolve published advisories in `zod` (memory exhaustion on oversized collections), and in `proxy-addr`, `fast-uri`, `hono`, `qs` and `ip-address` pulled in by the MCP SDK. The minimum `zod` version is now 4.6.6.
