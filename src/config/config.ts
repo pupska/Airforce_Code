@@ -77,6 +77,8 @@ export const configSchema = z
       .default(['profile', 'chat']),
     model: z.string().optional(),
     protocol: z.enum(['openai', 'anthropic']).default('openai'),
+    /** api.airforce plan. The free plan can use free-tier models only, at no cost. */
+    plan: z.enum(['free', 'paid']).default('paid'),
     permissionMode: z.enum(['ask', 'edit', 'auto']).default('ask'),
     maxTurns: z.number().int().min(1).max(200).default(30),
     contextTokens: z.number().int().min(4096).max(2_000_000).default(32000),
@@ -175,6 +177,7 @@ export async function loadConfig(
     model: env.AIRFORCE_MODEL,
     permissionMode: env.AIRFORCE_PERMISSION_MODE,
     protocol: env.AIRFORCE_PROTOCOL,
+    plan: env.AIRFORCE_PLAN,
   };
   const defined = (x: object) =>
     Object.fromEntries(Object.entries(x).filter(([, v]) => v !== undefined));

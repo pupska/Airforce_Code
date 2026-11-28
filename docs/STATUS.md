@@ -5,7 +5,7 @@ This is a working initial implementation, not a claim that every item in the pro
 ## Implemented
 
 - TypeScript/ESM, strict typing, Node 24+, NPM executable and public engine exports.
-- One-time branded onboarding plus validated API-key replacement, native OAuth reauthentication/logout with PKCE, callback validation, expiry/origin checks and revocation; searchable live model discovery with capability and per-million-token pricing.
+- One-time branded onboarding plus validated API-key replacement, native OAuth reauthentication/logout with PKCE, callback validation, expiry/origin checks and revocation; searchable live model discovery with billed per-model pricing, free-tier detection and a Free/paid plan setting.
 - Per-directory consent with canonical owner-only trust storage and CLI list/trust/revoke management.
 - OpenAI streaming/non-streaming and Anthropic streaming adapters, fragmented tool assembly, bounded HTTP/SSE and normalized events.
 - Multi-step agent, validated extensible tools, retries, cancellation, iteration limits, tool-error feedback and persisted tasks.

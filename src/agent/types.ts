@@ -12,26 +12,66 @@ export interface Message {
   toolCalls?: ToolCall[];
   toolCallId?: string;
 }
+export interface PriceTier {
+  /** Inclusive upper bound of prompt tokens for this tier. */
+  maxInputTokens?: number;
+  /** Exclusive lower bound of prompt tokens for this tier. */
+  minInputTokensExclusive?: number;
+  inputPerMillionUsd?: number;
+  outputPerMillionUsd?: number;
+}
+export interface ModelPricing {
+  inputPerMillionUsd?: number;
+  outputPerMillionUsd?: number;
+  cacheReadPerMillionUsd?: number;
+  cacheWrite5mPerMillionUsd?: number;
+  cacheWrite1hPerMillionUsd?: number;
+  /** Flat fee charged per request, in USD. */
+  perRequestUsd?: number;
+  /** Context-length dependent rates, when the provider publishes them. */
+  tiers?: PriceTier[];
+  /** Provider list price, which can differ from the billed subscription price. */
+  listInputPerMillionUsd?: number;
+  listOutputPerMillionUsd?: number;
+  /** Price at the upstream vendor, used to show savings. */
+  officialInputPerMillionUsd?: number;
+  officialOutputPerMillionUsd?: number;
+  source?: 'price-table' | 'list';
+}
 export interface Model {
   id: string;
   name?: string;
   contextWindow?: number;
-  capabilities: { tools?: boolean; streaming?: boolean; vision?: boolean };
-  pricing?: {
-    inputPerMillionUsd?: number;
-    outputPerMillionUsd?: number;
-    cacheReadPerMillionUsd?: number;
-    cacheWrite5mPerMillionUsd?: number;
-    cacheWrite1hPerMillionUsd?: number;
+  maxOutputTokens?: number;
+  ownedBy?: string;
+  /** Provider access tier. Free-tier models are usable on the free plan at no cost. */
+  tier?: string;
+  free?: boolean;
+  /** Provider health, e.g. operational, degraded, major_outage. */
+  status?: string;
+  /** False when the model is not a chat/completions model (image, audio, video...). */
+  chat?: boolean;
+  capabilities: {
+    tools?: boolean;
+    streaming?: boolean;
+    vision?: boolean;
+    reasoning?: boolean;
   };
+  pricing?: ModelPricing;
   metadata?: Record<string, unknown>;
+}
+export interface UsageReport {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
 }
 export type ProviderEvent =
   | { type: 'text'; text: string }
   | { type: 'tool'; call: ToolCall }
   | { type: 'status'; message: string }
   | { type: 'incomplete'; reason: 'length' }
-  | { type: 'usage'; input: number; output: number; costUsd?: number };
+  | { type: 'usage'; input: number; output: number; cacheRead?: number; costUsd?: number };
 export interface Provider {
   models(signal?: AbortSignal): Promise<Model[]>;
   complete(

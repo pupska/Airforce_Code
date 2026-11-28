@@ -19,7 +19,12 @@ import { SessionStore, newSession } from '../sessions/store.js';
 import { Redactor, sanitize } from '../security/redact.js';
 import { AirforceError, errorCode, errorMessage } from '../utils/errors.js';
 import { projectRoot } from '../context/repository.js';
-import { pickModel, setup, updateAuthentication, type AuthMethod } from '../ui/setup.js';
+import { setup, updateAuthentication, type AuthMethod } from '../ui/setup.js';
+import { pickModel, rankModels } from '../ui/model-picker.js';
+import { chatModels } from '../providers/airforce.js';
+import { createTheme } from '../ui/theme.js';
+import { checklist, table } from '../ui/format.js';
+import { formatTokens, shortModelPrice } from '../models/pricing.js';
 import { interactive } from '../ui/interactive.js';
 import { Output } from '../ui/output.js';
 import { AirforceMediaProvider } from '../providers/media.js';
@@ -51,6 +56,7 @@ interface Options {
   question?: boolean;
   browser?: boolean;
   trustDirectory?: boolean;
+  free?: boolean;
 }
 const manifest = JSON.parse(
   await readFile(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8'),
@@ -82,9 +88,10 @@ const program = new Command()
   .option('--quiet', 'Suppress action summaries')
   .option('--no-color', 'Disable colors')
   .option('--output <file>', 'Write final response to a new file')
+  .option('--free', 'With "models": list free-tier models only')
   .addHelpText(
     'after',
-    `\nExamples:\n  airforce setup\n  airforce auth api-key\n  airforce auth oauth\n  airforce login\n  airforce\n  airforce resume\n  airforce -p "Review this repository" --json\n  git diff | airforce -p "Review this patch"\n  airforce --resume\n  airforce config set permissionMode edit\n  airforce sessions list\n  airforce directories list\n  airforce directories trust /path/to/project\n  airforce mcp add local-server node /path/server.js\n\nNon-interactive mode denies prompts. Exact user-configured command allowlists\ncan authorize CI execution. Use --permission-mode edit for repository edits.\nExit codes: 0 complete, 1 error, 2 config/usage, 3 denied, 4 turn limit, 130 cancelled.\nSecret override: AIRFORCE_API_KEY. Endpoint override: AIRFORCE_BASE_URL.\n`,
+    `\nExamples:\n  airforce setup\n  airforce auth api-key\n  airforce auth oauth\n  airforce login\n  airforce\n  airforce resume\n  airforce models --free\n  airforce -p "Review this repository" --json\n  git diff | airforce -p "Review this patch"\n  airforce --resume\n  airforce config set permissionMode edit\n  airforce sessions list\n  airforce directories list\n  airforce directories trust /path/to/project\n  airforce mcp add local-server node /path/server.js\n\nNon-interactive mode denies prompts. Exact user-configured command allowlists\ncan authorize CI execution. Use --permission-mode edit for repository edits.\nExit codes: 0 complete, 1 error, 2 config/usage, 3 denied, 4 turn limit, 130 cancelled.\nSecret override: AIRFORCE_API_KEY. Endpoint override: AIRFORCE_BASE_URL.\n`,
   );
 let activeOutput: Output | undefined;
 let redactor = new Redactor([process.env.AIRFORCE_API_KEY ?? '']);
@@ -333,11 +340,28 @@ async function main(): Promise<void> {
     if (config.baseUrl && apiKey) {
       try {
         const models = await new AirforceProvider(config, credentials ?? apiKey).models();
+        const chat = chatModels(models);
         checks.push({
           name: 'api/models',
-          ok: models.length > 0,
-          detail: `${models.length} models available`,
+          ok: chat.length > 0,
+          detail: `${chat.length} chat models available (${chat.filter((m) => m.free).length} free)`,
         });
+        if (config.model) {
+          const current = models.find((m) => m.id === config.model);
+          checks.push({
+            name: 'model',
+            ok: !!current && current.chat !== false && current.status !== 'major_outage',
+            detail: !current
+              ? `${config.model} is not offered; run /model`
+              : `${config.model} · ${current.status ?? 'status unknown'}${current.free ? ' · free tier' : ''}`,
+          });
+          if (current && config.plan === 'free' && !current.free)
+            checks.push({
+              name: 'plan',
+              ok: false,
+              detail: `${config.model} is not free-tier; the Free plan cannot use it`,
+            });
+        }
       } catch (e) {
         checks.push({ name: 'api/models', ok: false, detail: redactor.text(errorMessage(e)) });
       }
@@ -346,7 +370,9 @@ async function main(): Promise<void> {
   };
   if (command === 'doctor') {
     const result = await doctor();
-    output.print(result);
+    if (!flags.json && !flags.jsonl && process.stdout.isTTY)
+      output.print(checklist(result, createTheme(flags.color !== false && !process.env.NO_COLOR)));
+    else output.print(result);
     if (!result.ok) process.exitCode = 2;
     return;
   }
@@ -367,13 +393,42 @@ async function main(): Promise<void> {
   if (credentials) assertCredentials(credentials, config.baseUrl);
   let provider = new AirforceProvider(config, credentials ?? apiKey);
   if (command === 'models') {
-    output.print(await provider.models());
+    const all = await provider.models();
+    const listed = chatModels(all).filter((model) => !flags.free || model.free);
+    if (flags.json || flags.jsonl || !process.stdout.isTTY) {
+      output.print(flags.json || flags.jsonl ? listed : listed.map((model) => model.id).join('\n'));
+      return;
+    }
+    const theme = createTheme(flags.color !== false && !process.env.NO_COLOR);
+    const ranked = rankModels(listed, '', { current: config.model, plan: config.plan });
+    output.print(
+      table(
+        ['Model', 'Tier', 'In/Out per 1M', 'Context', 'Status'],
+        ranked.map((model) => [
+          model.id === config.model ? theme.accent(sanitize(model.id)) : sanitize(model.id),
+          model.free ? theme.success('free') : 'paid',
+          sanitize(shortModelPrice(model, config.plan)),
+          model.contextWindow ? formatTokens(model.contextWindow) : '—',
+          !model.status || model.status === 'operational'
+            ? theme.success('ok')
+            : theme.warning(sanitize(model.status.replace(/_/g, ' '))),
+        ]),
+        theme,
+      ) +
+        `\n\n  ${listed.length} chat models${flags.free ? ' (free tier)' : ` · ${listed.filter((m) => m.free).length} free`}. Prices are live billed rates in USD. Use --free for free models, --json for details.`,
+    );
     return;
   }
   if (!flags.prompt && !tty)
     throw new AirforceError('Non-interactive mode requires --prompt.', 'USAGE', 2);
   output.working('Loading models');
   const models = await provider.models().finally(() => output.idle());
+  if (config.model && interactiveLaunch && !models.some((m) => m.id === config.model)) {
+    process.stderr.write(
+      `Model ${sanitize(config.model)} is no longer offered by the API. Choose another model.\n`,
+    );
+    config.model = undefined;
+  }
   if (!config.model) {
     if (!interactiveLaunch)
       throw new AirforceError('Set --model, AIRFORCE_MODEL, or run airforce setup.', 'CONFIG', 2);
@@ -382,9 +437,17 @@ async function main(): Promise<void> {
       config.model,
       ...config.recentModels.filter((model) => model !== config.model),
     ].slice(0, 10);
-    await saveConfig(home, config);
+    // Persist only the model choice; never write environment, flag or project overrides.
+    const user = await loadUserConfig(home);
+    await saveConfig(home, { ...user, model: config.model, recentModels: config.recentModels });
   }
   const selected = models.find((m) => m.id === config.model);
+  if (selected?.chat === false)
+    throw new AirforceError(
+      `Model ${config.model} is not a chat model. Choose a chat model with airforce models.`,
+      'MODEL',
+      2,
+    );
   if (!selected)
     throw new AirforceError(
       `Model ${config.model} was not returned by /v1/models. Run airforce models.`,

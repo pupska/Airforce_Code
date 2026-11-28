@@ -8,9 +8,11 @@ import type {
   ProviderEvent,
   ToolCall,
   ToolDefinition,
+  UsageReport,
 } from '../agent/types.js';
 import { boundedText, endpoint, request, sse } from './http.js';
 import { AirforceError } from '../utils/errors.js';
+import { estimateCost, parsePricing } from '../models/pricing.js';
 const functionSchema = z.object({ name: z.string().optional(), arguments: z.string().optional() });
 const deltaSchema = z.object({
   content: z.string().nullish(),
@@ -36,9 +38,21 @@ const chunkSchema = z.object({
     )
     .optional(),
   usage: z
-    .object({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional() })
+    .object({
+      prompt_tokens: z.number().optional(),
+      completion_tokens: z.number().optional(),
+      prompt_tokens_details: z.object({ cached_tokens: z.number().optional() }).nullish(),
+    })
     .nullish(),
 });
+const anthropicUsage = z
+  .object({
+    input_tokens: z.number().nullish(),
+    output_tokens: z.number().nullish(),
+    cache_read_input_tokens: z.number().nullish(),
+    cache_creation_input_tokens: z.number().nullish(),
+  })
+  .optional();
 const anthropicSchema = z.object({
   type: z.string(),
   index: z.number().int().min(0).max(127).optional(),
@@ -59,83 +73,88 @@ const anthropicSchema = z.object({
       stop_reason: z.string().nullish(),
     })
     .optional(),
-  usage: z
-    .object({ input_tokens: z.number().optional(), output_tokens: z.number().optional() })
-    .optional(),
-  message: z
-    .object({
-      usage: z
-        .object({ input_tokens: z.number().optional(), output_tokens: z.number().optional() })
-        .optional(),
-    })
-    .optional(),
+  usage: anthropicUsage,
+  error: z.unknown().optional(),
+  message: z.object({ usage: anthropicUsage }).optional(),
 });
+const modelWireSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().optional(),
+    owned_by: z.string().optional(),
+    tier: z.string().optional(),
+    status: z.string().optional(),
+    supports_chat: z.boolean().optional(),
+    context_window: z.number().positive().optional(),
+    context_length: z.number().positive().optional(),
+    max_output_tokens: z.number().positive().optional(),
+    supports_streaming: z.boolean().optional(),
+    supports_tools: z.boolean().optional(),
+    supports_vision: z.boolean().optional(),
+    supports_reasoning: z.boolean().optional(),
+    capabilities: z
+      .object({
+        tools: z.boolean().optional(),
+        streaming: z.boolean().optional(),
+        vision: z.boolean().optional(),
+      })
+      .optional(),
+  })
+  .passthrough();
 export function parseModels(value: unknown): Model[] {
   const wire = z
-    .object({
-      data: z
-        .array(
-          z
-            .object({
-              id: z.string().min(1),
-              name: z.string().optional(),
-              context_window: z.number().positive().optional(),
-              context_length: z.number().positive().optional(),
-              supports_streaming: z.boolean().optional(),
-              supports_tools: z.boolean().optional(),
-              supports_vision: z.boolean().optional(),
-              pricepermilliontokens: z.number().nonnegative().optional(),
-              output_pricepermilliontokens: z.number().nonnegative().optional(),
-              cache_read_pricepermilliontokens: z.number().nonnegative().optional(),
-              cache_write_5m_pricepermilliontokens: z.number().nonnegative().optional(),
-              cache_write_1h_pricepermilliontokens: z.number().nonnegative().optional(),
-              capabilities: z
-                .object({
-                  tools: z.boolean().optional(),
-                  streaming: z.boolean().optional(),
-                  vision: z.boolean().optional(),
-                })
-                .optional(),
-            })
-            .passthrough(),
-        )
-        .max(10000),
-    })
-    .parse(value);
-  return wire.data.map((m) => ({
-    id: m.id,
-    name: m.name,
-    contextWindow: m.context_length ?? m.context_window,
-    capabilities: {
-      tools: m.supports_tools ?? m.capabilities?.tools,
-      streaming: m.supports_streaming ?? m.capabilities?.streaming,
-      vision: m.supports_vision ?? m.capabilities?.vision,
-    },
-    pricing:
-      m.pricepermilliontokens !== undefined || m.output_pricepermilliontokens !== undefined
-        ? {
-            inputPerMillionUsd:
-              m.pricepermilliontokens === undefined ? undefined : m.pricepermilliontokens / 100,
-            outputPerMillionUsd:
-              m.output_pricepermilliontokens === undefined
-                ? undefined
-                : m.output_pricepermilliontokens / 100,
-            cacheReadPerMillionUsd:
-              m.cache_read_pricepermilliontokens === undefined
-                ? undefined
-                : m.cache_read_pricepermilliontokens / 100,
-            cacheWrite5mPerMillionUsd:
-              m.cache_write_5m_pricepermilliontokens === undefined
-                ? undefined
-                : m.cache_write_5m_pricepermilliontokens / 100,
-            cacheWrite1hPerMillionUsd:
-              m.cache_write_1h_pricepermilliontokens === undefined
-                ? undefined
-                : m.cache_write_1h_pricepermilliontokens / 100,
-          }
-        : undefined,
-    metadata: m,
-  }));
+    .object({ data: z.array(z.unknown()).max(10000) })
+    .parse(value)
+    // Skip individual malformed entries instead of rejecting the whole catalog.
+    .data.flatMap((entry) => {
+      const parsed = modelWireSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    });
+  return wire.map((m) => {
+    const tier = m.tier?.toLowerCase();
+    const pricing = parsePricing(m);
+    return {
+      id: m.id,
+      name: m.name,
+      contextWindow: m.context_length ?? m.context_window,
+      ...(m.max_output_tokens ? { maxOutputTokens: Math.floor(m.max_output_tokens) } : {}),
+      ...(m.owned_by ? { ownedBy: m.owned_by } : {}),
+      ...(tier ? { tier, free: tier === 'free' } : {}),
+      ...(m.status ? { status: m.status } : {}),
+      ...(m.supports_chat !== undefined ? { chat: m.supports_chat } : {}),
+      capabilities: {
+        tools: m.supports_tools ?? m.capabilities?.tools,
+        streaming: m.supports_streaming ?? m.capabilities?.streaming,
+        vision: m.supports_vision ?? m.capabilities?.vision,
+        ...(m.supports_reasoning !== undefined ? { reasoning: m.supports_reasoning } : {}),
+      },
+      ...(pricing ? { pricing } : {}),
+      metadata: m,
+    };
+  });
+}
+/** Models that can be used for chat completions (excludes image/audio/video-only entries). */
+export function chatModels(models: Model[]): Model[] {
+  return models.filter((model) => model.chat !== false);
+}
+function providerErrorMessage(value: unknown): string {
+  if (!value) return '';
+  if (typeof value === 'string') return value.slice(0, 300);
+  if (typeof value === 'object') {
+    const v = value as { message?: unknown; error?: unknown };
+    if (typeof v.message === 'string') return v.message.slice(0, 300);
+    if (v.error) return providerErrorMessage(v.error);
+  }
+  return '';
+}
+function parseToolInput(value: string): unknown {
+  if (!value.trim()) return {};
+  try {
+    return JSON.parse(value);
+  } catch {
+    // Historical arguments that are not valid JSON cannot be replayed to Anthropic as objects.
+    return { _raw: value.slice(0, 10000) };
+  }
 }
 export class AirforceProvider implements Provider {
   private cache?: { at: number; models: Model[] };
@@ -151,6 +170,9 @@ export class AirforceProvider implements Provider {
     if (typeof this.credentials === 'string') return this.credentials;
     assertCredentials(this.credentials, this.config.baseUrl!);
     return credentialToken(this.credentials);
+  }
+  get currentModel(): Model | undefined {
+    return this.modelInfo;
   }
   setModel(model: Model): void {
     this.config.model = model.id;
@@ -201,7 +223,9 @@ export class AirforceProvider implements Provider {
     const body = {
       model: this.config.model,
       stream: streaming,
-      max_tokens: this.config.maxOutputTokens,
+      // Without this, OpenAI-compatible streams omit token usage, so cost could never be tracked.
+      ...(streaming ? { stream_options: { include_usage: true } } : {}),
+      max_tokens: this.outputLimit(),
       temperature: this.config.temperature,
       messages: messages.map((m) => ({
         role: m.role,
@@ -231,10 +255,16 @@ export class AirforceProvider implements Provider {
     let finished = false;
     let incomplete = false;
     let announcedTool = false;
+    let usage: UsageReport | undefined;
     for await (const raw of events) {
       const chunk = chunkSchema.parse(raw);
-      if (chunk.error)
-        throw new AirforceError('Provider reported an error in the completion stream', 'PROTOCOL');
+      if (chunk.error) {
+        const detail = providerErrorMessage(chunk.error);
+        throw new AirforceError(
+          `Provider reported an error in the completion stream${detail ? `: ${detail}` : ''}`,
+          'PROTOCOL',
+        );
+      }
       const choice = chunk.choices?.[0];
       const delta = choice?.delta ?? choice?.message;
       if (choice?.finish_reason) {
@@ -261,18 +291,15 @@ export class AirforceProvider implements Provider {
           throw new AirforceError('Tool arguments exceed limit', 'PROTOCOL');
         calls.set(index, old);
       }
-      if (chunk.usage) {
-        const inputTokens = chunk.usage.prompt_tokens ?? 0;
-        const outputTokens = chunk.usage.completion_tokens ?? 0;
-        const costUsd = this.cost(inputTokens, outputTokens);
-        yield {
-          type: 'usage',
-          input: inputTokens,
-          output: outputTokens,
-          ...(costUsd === undefined ? {} : { costUsd }),
+      // Some gateways repeat cumulative usage on several chunks; keep the latest report only.
+      if (chunk.usage)
+        usage = {
+          input: chunk.usage.prompt_tokens ?? 0,
+          output: chunk.usage.completion_tokens ?? 0,
+          cacheRead: chunk.usage.prompt_tokens_details?.cached_tokens ?? 0,
         };
-      }
     }
+    if (usage) yield this.usageEvent(usage);
     if (!finished)
       throw new AirforceError(
         'Completion stream ended before a finish marker. No tools executed.',
@@ -308,7 +335,7 @@ export class AirforceProvider implements Provider {
                 type: 'tool_use',
                 id: t.id,
                 name: t.name,
-                input: JSON.parse(t.arguments),
+                input: parseToolInput(t.arguments),
               })),
             ];
       const prev = converted.at(-1);
@@ -317,7 +344,7 @@ export class AirforceProvider implements Provider {
     }
     const body = {
       model: this.config.model,
-      max_tokens: this.config.maxOutputTokens,
+      max_tokens: this.outputLimit(),
       temperature: this.config.temperature,
       stream: true,
       system: messages
@@ -343,26 +370,35 @@ export class AirforceProvider implements Provider {
     const calls = new Map<number, ToolCall>();
     let finished = false;
     let incomplete = false;
-    let input = 0;
     let announcedTool = false;
+    let usage: UsageReport | undefined;
+    const merge = (report: z.infer<typeof anthropicUsage>) => {
+      if (!report) return;
+      // input_tokens excludes cache reads/writes in Anthropic usage; normalize to a total.
+      const cacheRead = report.cache_read_input_tokens ?? usage?.cacheRead ?? 0;
+      const cacheWrite = report.cache_creation_input_tokens ?? usage?.cacheWrite ?? 0;
+      const fresh =
+        report.input_tokens ?? (usage ? usage.input - usage.cacheRead! - usage.cacheWrite! : 0);
+      usage = {
+        input: fresh + cacheRead + cacheWrite,
+        output: report.output_tokens ?? usage?.output ?? 0,
+        cacheRead,
+        cacheWrite,
+      };
+    };
     for await (const raw of sse(response, { signal })) {
       const event = anthropicSchema.parse(raw);
-      if (event.type === 'error')
-        throw new AirforceError('Anthropic stream reported an error', 'PROTOCOL');
+      if (event.type === 'error') {
+        const detail = providerErrorMessage(event.error);
+        throw new AirforceError(
+          `Anthropic stream reported an error${detail ? `: ${detail}` : ''}`,
+          'PROTOCOL',
+        );
+      }
       if (event.type === 'message_stop') finished = true;
       if (event.delta?.stop_reason === 'max_tokens') incomplete = true;
-      if (event.type === 'message_start') input = event.message?.usage?.input_tokens ?? 0;
-      if (event.usage) {
-        const inputTokens = input || event.usage.input_tokens || 0;
-        const outputTokens = event.usage.output_tokens ?? 0;
-        const costUsd = this.cost(inputTokens, outputTokens);
-        yield {
-          type: 'usage',
-          input: inputTokens,
-          output: outputTokens,
-          ...(costUsd === undefined ? {} : { costUsd }),
-        };
-      }
+      if (event.type === 'message_start') merge(event.message?.usage);
+      if (event.usage) merge(event.usage);
       if (event.content_block?.type === 'tool_use' && event.index !== undefined) {
         if (!announcedTool) {
           announcedTool = true;
@@ -384,6 +420,7 @@ export class AirforceProvider implements Provider {
           throw new AirforceError('Tool arguments exceed limit', 'PROTOCOL');
       }
     }
+    if (usage) yield this.usageEvent(usage);
     if (!finished) throw new AirforceError('Anthropic stream ended prematurely', 'INCOMPLETE');
     if (incomplete) {
       // A content block may contain incomplete JSON. Do not expose it as an executable tool call.
@@ -399,17 +436,20 @@ export class AirforceProvider implements Provider {
     }
   }
 
-  private cost(input: number, output: number): number | undefined {
-    const pricing = this.modelInfo?.pricing;
-    if (!pricing) return undefined;
-    if (
-      (input > 0 && pricing.inputPerMillionUsd === undefined) ||
-      (output > 0 && pricing.outputPerMillionUsd === undefined)
-    )
-      return undefined;
-    return (
-      (input * (pricing.inputPerMillionUsd ?? 0) + output * (pricing.outputPerMillionUsd ?? 0)) /
-      1_000_000
-    );
+  /** Output budget for a request, capped by the model's published output limit. */
+  outputLimit(): number {
+    const cap = this.modelInfo?.maxOutputTokens;
+    return cap ? Math.min(this.config.maxOutputTokens, cap) : this.config.maxOutputTokens;
+  }
+
+  private usageEvent(usage: UsageReport): ProviderEvent {
+    const costUsd = estimateCost(this.modelInfo, usage, this.config.plan);
+    return {
+      type: 'usage',
+      input: usage.input,
+      output: usage.output,
+      ...(usage.cacheRead ? { cacheRead: usage.cacheRead } : {}),
+      ...(costUsd === undefined ? {} : { costUsd }),
+    };
   }
 }

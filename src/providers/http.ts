@@ -38,6 +38,26 @@ async function readChunk(
     if (timer) clearTimeout(timer);
   }
 }
+/** Extracts a short, single-line provider error message from an error response body. */
+async function errorDetail(response: Response): Promise<string> {
+  try {
+    const text = (await boundedText(response, 16_000, 5000)).trim();
+    if (!text) return '';
+    let message: unknown = text;
+    try {
+      const json = JSON.parse(text) as { error?: unknown; message?: unknown; detail?: unknown };
+      const error = json.error as { message?: unknown } | string | undefined;
+      message =
+        (typeof error === 'object' ? error?.message : error) ?? json.message ?? json.detail ?? '';
+    } catch {
+      // Raw, unstructured bodies may contain upstream diagnostics; never surface them.
+      return '';
+    }
+    return typeof message === 'string' ? message.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  } catch {
+    return '';
+  }
+}
 export function endpoint(base: string, path: string): string {
   return `${base.replace(/\/$/, '').replace(/\/v1$/, '')}/v1/${path}`;
 }
@@ -62,25 +82,33 @@ export async function request(
     }
     if (response.ok) return response;
     const status = response.status;
-    await response.body?.cancel();
-    if ([429, 502, 503, 504].includes(status) && attempt < 2) {
+    if ([429, 500, 502, 503, 504].includes(status) && attempt < 2) {
+      await response.body?.cancel();
       const retry = Number(response.headers.get('retry-after'));
       await delay(Math.min(10000, retry > 0 ? retry * 1000 : 500 * 2 ** attempt), undefined, {
         signal,
       });
       continue;
     }
+    const detail = await errorDetail(response);
     const help =
-      status === 401 || status === 403
-        ? 'Check API key and endpoint access.'
-        : status === 429
-          ? 'Rate limited. Retry later.'
-          : status === 404
-            ? 'Check endpoint and selected model.'
-            : status === 400
-              ? 'Check model tool support, parameters and context limit.'
-              : 'Try again or run airforce doctor.';
-    throw new AirforceError(`API HTTP ${status}. ${help}`, `HTTP_${status}`);
+      status === 401
+        ? 'Check API key or sign in again with airforce login.'
+        : status === 402
+          ? 'Your plan or credits do not cover this request. Choose a free model with /model or top up your account.'
+          : status === 403
+            ? 'This key or plan cannot use the selected model. Free plans can only use free-tier models (/model → Free).'
+            : status === 429
+              ? 'Rate limited. Free plans allow 1 request per minute; wait and retry, or upgrade your plan.'
+              : status === 404
+                ? 'Check endpoint and selected model.'
+                : status === 400
+                  ? 'Check model tool support, parameters and context limit.'
+                  : 'Try again or run airforce doctor.';
+    throw new AirforceError(
+      `API HTTP ${status}${detail ? `: ${detail}` : ''}. ${help}`,
+      `HTTP_${status}`,
+    );
   }
 }
 export async function boundedText(

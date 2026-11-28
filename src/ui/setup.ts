@@ -1,4 +1,4 @@
-import { input, password, search, select, confirm } from '@inquirer/prompts';
+import { input, password, select, confirm } from '@inquirer/prompts';
 import type { Config } from '../config/config.js';
 import { endpointSchema, FileAuthStore, saveConfig } from '../config/config.js';
 import { AirforceProvider } from '../providers/airforce.js';
@@ -10,7 +10,8 @@ import { type Credentials } from '../auth/credentials.js';
 import { sanitize } from '../security/redact.js';
 import { logo, panel } from './brand.js';
 import { createTheme } from './theme.js';
-import { formatModelPricing } from '../models/pricing.js';
+import { chatModels } from '../providers/airforce.js';
+import { pickModel } from './model-picker.js';
 export type AuthMethod = 'api-key' | 'oauth';
 
 async function chooseAuthentication(method?: AuthMethod, allowOAuth = true): Promise<AuthMethod> {
@@ -107,49 +108,30 @@ async function enterCredentials(
     process.off('SIGINT', abort);
   }
 }
-export function fuzzyScore(query: string, value: string): number {
-  const q = query.toLowerCase();
-  const v = value.toLowerCase();
-  if (v.includes(q)) return 1000 - v.indexOf(q);
-  let pos = -1;
-  let score = 0;
-  for (const char of q) {
-    const next = v.indexOf(char, pos + 1);
-    if (next < 0) return -1;
-    score += next === pos + 1 ? 5 : 1;
-    pos = next;
+export { fuzzyScore, pickModel } from './model-picker.js';
+
+async function choosePlan(config: Config, models: Model[]): Promise<void> {
+  const free = chatModels(models).filter((model) => model.free).length;
+  if (!free) {
+    config.plan = 'paid';
+    return;
   }
-  return score;
-}
-export async function pickModel(models: Model[], config: Config): Promise<Model> {
-  const order = new Map(models.map((model, index) => [model.id, index]));
-  const id = await search({
-    message: 'Select a model · search by name or ID',
-    pageSize: 12,
-    source: async (term) =>
-      models
-        .map((m) => ({ model: m, score: fuzzyScore(term ?? '', `${m.name ?? ''} ${m.id}`) }))
-        .filter((x) => x.score >= 0)
-        .sort((a, b) => {
-          const aRecent = config.recentModels.indexOf(a.model.id);
-          const bRecent = config.recentModels.indexOf(b.model.id);
-          const aRank = a.model.id === config.model ? -2 : aRecent < 0 ? 1000 : aRecent;
-          const bRank = b.model.id === config.model ? -2 : bRecent < 0 ? 1000 : bRecent;
-          return (
-            b.score - a.score || aRank - bRank || order.get(a.model.id)! - order.get(b.model.id)!
-          );
-        })
-        .map(({ model: m }) => ({
-          value: m.id,
-          name: sanitize(
-            `${m.name ?? m.id}${m.name ? ` (${m.id})` : ''}${m.id === config.model ? ' [default/current]' : config.recentModels.includes(m.id) ? ' [recent]' : ''}`,
-          ),
-          description: sanitize(
-            `${formatModelPricing(m)} · Tools: ${m.capabilities.tools ?? 'unknown'} · Context: ${m.contextWindow ?? 'unknown'}`,
-          ),
-        })),
+  config.plan = await select({
+    message: 'Which api.airforce plan do you use?',
+    choices: [
+      {
+        name: `Free plan · ${free} free-tier models at no cost`,
+        value: 'free' as const,
+        description: 'Only free-tier models are shown. Rate limited to 1 request per minute.',
+      },
+      {
+        name: 'Paid plan or pay-as-you-go · all models',
+        value: 'paid' as const,
+        description: 'Costs are estimated from live per-model subscription prices.',
+      },
+    ],
+    default: config.plan,
   });
-  return models.find((m) => m.id === id)!;
 }
 export async function setup(
   config: Config,
@@ -170,25 +152,35 @@ export async function setup(
       theme,
     )}\n\n`,
   );
-  process.stderr.write(`${theme.muted('[1/4] API service')}\n`);
+  process.stderr.write(`${theme.muted('[1/5] API service')}\n`);
   const defaultService = await chooseEndpoint(config);
-  process.stderr.write(`\n${theme.muted('[2/4] Account')}\n`);
+  process.stderr.write(`\n${theme.muted('[2/5] Account')}\n`);
   const method = await chooseAuthentication(options.method, defaultService);
   const credentials = await enterCredentials(config, method, options.browser);
   const provider = new AirforceProvider(config, credentials);
   process.stderr.write(`  ${theme.muted('Connecting and loading models…')}\n`);
   const models = await provider.models();
   if (!models.length) throw new Error('The API returned no models. Check access for this API key.');
+  const usable = chatModels(models);
+  const freeCount = usable.filter((model) => model.free).length;
   process.stderr.write(
-    `  ${theme.success('✓')} Credentials validated · ${models.length} models loaded.\n`,
+    `  ${theme.success('✓')} Credentials validated · ${usable.length} chat models loaded${freeCount ? ` · ${freeCount} free` : ''}.\n`,
   );
-  process.stderr.write(`\n${theme.muted('[3/4] Default model')}\n`);
+  process.stderr.write(`\n${theme.muted('[3/5] Plan')}\n`);
+  if (defaultService) await choosePlan(config, models);
+  else {
+    config.plan = 'paid';
+    process.stderr.write(
+      `  ${theme.muted('Custom endpoint · prices come from its model list.')}\n`,
+    );
+  }
+  process.stderr.write(`\n${theme.muted('[4/5] Default model')}\n`);
   config.model = (await pickModel(models, config)).id;
   config.recentModels = [
     config.model,
     ...config.recentModels.filter((model) => model !== config.model),
   ].slice(0, 10);
-  process.stderr.write(`\n${theme.muted('[4/4] Safety defaults')}\n`);
+  process.stderr.write(`\n${theme.muted('[5/5] Safety defaults')}\n`);
   config.permissionMode = await select({
     message: 'Default permission mode',
     choices: [
@@ -218,6 +210,7 @@ export async function setup(
       [
         `${theme.success('✓')} Account connected`,
         `${theme.success('✓')} Model: ${sanitize(config.model)}`,
+        `${theme.success('✓')} Plan: ${config.plan === 'free' ? 'Free (free-tier models only)' : 'Paid / pay-as-you-go'}`,
         `${theme.success('✓')} Permission mode: ${config.permissionMode}`,
         'Telemetry is not collected.',
       ],

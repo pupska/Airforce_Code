@@ -48,7 +48,7 @@ try:
     send('\r')
     wait_for('API key')
     send('synthetic-pty-key\r')
-    wait_for('Select a model')
+    wait_for('Model ·')
     send('\r')
     wait_for('Default permission mode')
     send('\r')

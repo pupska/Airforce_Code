@@ -24,7 +24,7 @@ The NPM package is `airforce-code`. Installation provides both `airforce` and `a
 airforce setup
 ```
 
-Running `airforce` for the first time opens a guided setup. It connects an API key or OAuth account, validates the endpoint, loads models, provides a searchable model picker, and selects a default safety mode. Completion is remembered globally, so later launches go straight to the project consent screen or workspace. If credentials are missing or OAuth has expired, later launches open the focused authentication screen and retain the existing model and safety settings. Run `airforce setup` whenever you want to repeat the complete flow.
+Running `airforce` for the first time opens a guided setup. It connects an API key or OAuth account, validates the endpoint, asks whether you use the Free or a paid plan, loads models, provides a searchable model picker with live prices, and selects a default safety mode. Completion is remembered globally, so later launches go straight to the project consent screen or workspace. If credentials are missing or OAuth has expired, later launches open the focused authentication screen and retain the existing model and safety settings. Run `airforce setup` whenever you want to repeat the complete flow.
 
 Onboarding offers API-key authentication and **Sign in with Airforce — OAuth**. OAuth uses the system browser, Authorization Code with PKCE S256, a state-protected callback at `http://localhost:43821/oauth/callback`, profile validation, and Bearer tokens. No client secret ships in the NPM package.
 
@@ -87,7 +87,9 @@ Explicit headless runs such as `airforce -p ...` are treated as consent for that
 
 The agent can make multiple provider and tool calls per task. Tool results return to the model for the next step; failures are data the agent can reason about. The core system prompt requires accurate verification reporting, but test success is never inferred by the application merely from a successful file write.
 
-The workspace uses a responsive Airforce Code wordmark, a compact project/model/mode status card, accessible scrollback, readable tool boundaries, command history, and live command discovery. The framed input shows a quiet placeholder while empty. Type `/` to open every slash command, continue typing to filter by name or purpose, use ↑/↓ or Page Up/Page Down to scroll through the complete list, and press Tab or Enter to complete. The palette sizes itself to the terminal instead of overflowing it. Ctrl+J inserts a new line. Ctrl+C clears current input; press it again at an empty prompt to exit.
+The workspace uses a responsive Airforce Code wordmark, a compact project/model/mode status card, accessible scrollback, readable tool boundaries, command history, and live command discovery. The framed input shows a quiet placeholder while empty. Type `/` to open every slash command, continue typing to filter by name or purpose, use ↑/↓ or Page Up/Page Down to scroll through the complete list, and press Tab or Enter to complete. The palette sizes itself to the terminal instead of overflowing it. Ctrl+J or a trailing `\` inserts a new line.
+
+The input box supports bracketed paste (multi-line pastes stay in the box), Ctrl+A/E for start/end of line, Ctrl+W to delete a word, Ctrl+U/K to delete to start/end, Alt/Ctrl+←/→ to move by word, and ↑/↓ for history. Ctrl+C clears the input; on an empty prompt, press it twice (or Ctrl+D once) to exit. Inspection commands such as `/sessions`, `/tools`, `/history` and `/doctor` print readable tables, and `/help` groups commands by purpose.
 
 During a request, an animated status shows the current phase and elapsed time: preparing context, waiting for the model, receiving a response, preparing a tool call, or running tools. Command output streams beneath its tool as it runs, with a 16 KB display cap while the complete bounded result remains available to the agent. Escape or Ctrl+C cancels active model and tool work. Assistant responses render terminal-friendly Markdown, including headings, lists, tables, links, blockquotes, inline code, and syntax-highlighted fenced code. Complete ordinary lines render immediately; tables and code fences remain buffered until they can be rendered safely. Hidden model chain-of-thought is never displayed.
 
@@ -127,7 +129,7 @@ airforce config set contextTokens 64000
 
 `/config` offers ordinary settings interactively, including the authentication picker. Saved settings take effect on restart; `/model`, `/permissions`, and `/auth` change the running session immediately. Configuration is validated and unknown keys produce errors.
 
-Precedence: CLI flags → environment → restricted project config → user config → defaults. Environment settings: `AIRFORCE_API_KEY`, `AIRFORCE_BASE_URL`, `AIRFORCE_MODEL`, `AIRFORCE_PERMISSION_MODE`, `AIRFORCE_PROTOCOL`, `AIRFORCE_HOME`.
+Precedence: CLI flags → environment → restricted project config → user config → defaults. Environment settings: `AIRFORCE_API_KEY`, `AIRFORCE_BASE_URL`, `AIRFORCE_MODEL`, `AIRFORCE_PERMISSION_MODE`, `AIRFORCE_PROTOCOL`, `AIRFORCE_PLAN`, `AIRFORCE_HOME`.
 
 User data locations:
 
@@ -136,13 +138,40 @@ User data locations:
 - Windows: `%LOCALAPPDATA%/Airforce`.
 - Override: an absolute `AIRFORCE_HOME`.
 
-User `config.json` can configure endpoint, model, protocol, modes, context/output limits, temperature, turn limit, denied paths/commands, exact allowed commands, optional network access, MCP servers, and hooks. Secrets live separately. To prevent repository-driven key exfiltration or execution, project `.airforce.json` accepts **only** `model` and `contextTokens`.
+User `config.json` can configure endpoint, model, protocol, plan, modes, context/output limits, temperature, turn limit, denied paths/commands, exact allowed commands, optional network access, MCP servers, and hooks. Secrets live separately. To prevent repository-driven key exfiltration or execution, project `.airforce.json` accepts **only** `model` and `contextTokens`.
 
 ## Models and protocols
 
-`airforce models`, `/model`, and `/model refresh` use `/v1/models`. There is no baked-in catalog. The interactive picker filters as you type by model name or ID, keeps current/recent models easy to reach, and shows input/output USD prices per million tokens alongside tool and context metadata when the API supplies them. Discovery is cached for five minutes in memory.
+`airforce models`, `/model`, and `/model refresh` use `/v1/models`. There is no baked-in catalog, so prices and availability are always current. Only chat models are offered; image, audio and video entries are hidden.
 
-The API reports token prices as integer cents per million in `pricepermilliontokens` and `output_pricepermilliontokens`. Airforce normalizes these to USD, records provider-reported input/output usage in the session, and displays the running estimated session cost in the workspace, prompt footer, `/status`, resume picker, and after each completed request. Older sessions and models without pricing show `price unavailable`. The estimate currently applies ordinary input/output rates; provider settlement may differ when cache discounts or other adjustments apply.
+The picker shows one row per model: health (● operational, ◐ degraded, ○ outage), a **FREE** badge for free-tier models, and the live input/output price per million tokens. The current model and recent models come first, then healthy and free models. Type to fuzzy-search by name, ID or vendor. These words filter instead of searching:
+
+| Word                           | Effect                                |
+| ------------------------------ | ------------------------------------- |
+| `free` / `paid`                | Free-tier or paid models only         |
+| `tools`, `vision`, `reasoning` | Models that advertise that capability |
+| `online`                       | Hide models that report an outage     |
+| `cheap`                        | Sort from cheapest to most expensive  |
+
+For example, `claude cheap` lists Claude models from cheapest up. `/model free` opens the picker with free models only. Outside the TUI:
+
+```sh
+airforce models          # table of chat models, tiers, prices, context and status
+airforce models --free   # free-tier models only
+airforce models --json   # full metadata, including price tables
+```
+
+### Pricing and the Free plan
+
+api.airforce publishes two prices per model: a list price (`pricepermilliontokens`, integer cents) and the price actually billed from subscription pools (`customer_price_table`, micro-USD), which can be higher. Airforce estimates cost from the **billed** table, including context-tiered rates, cache-read/cache-write rates and per-request fees, and falls back to the list price when no table is published. Provider-reported input, cached and output tokens are recorded in the session. The running estimate appears in the workspace card, prompt footer, `/status`, `/cost`, the resume picker, and after every request. Billed amounts can still differ.
+
+Set your plan so estimates and model choices match your account:
+
+```sh
+airforce config set plan free   # or: /plan free, or AIRFORCE_PLAN=free
+```
+
+On the **Free** plan, free-tier models cost $0, the picker only lists free-tier models, and Airforce warns if the current model needs a paid plan. On **paid** plans (the default), every model is listed and free-tier models are priced like any other. Setup asks which plan you use.
 
 OpenAI chat completions and Anthropic messages normalize to the same internal messages and events. Tool arguments are assembled completely before execution. Incomplete streams do not execute partially received tools. Transient HTTP errors retry before consuming the response; the agent does not silently replay a partially consumed completion. Capability metadata is used when supplied; unknown capability support remains unknown. Models explicitly marked without tools receive no tools. Unsupported protocol features produce actionable errors rather than textual tool-call guessing.
 
@@ -189,18 +218,19 @@ Edits require a matching SHA256. Patches replace one unique exact span; no fuzzy
 
 ## Slash commands
 
-| Commands                                                   | Purpose                                       |
-| ---------------------------------------------------------- | --------------------------------------------- |
-| `/help`, `/status`, `/doctor`, `/exit`                     | Help, state, diagnostics, clean exit          |
-| `/auth [api-key\|oauth]`                                   | Replace API key or reauthenticate with OAuth  |
-| `/model [refresh\|id]`, `/permissions [mode]`, `/config`   | Model and settings                            |
-| `/init`, `/instructions`, `/files`, `/context`, `/compact` | Repository context                            |
-| `/question [off\|request]`, `/review [target]`             | Clarification-first work and read-only review |
-| `/git`, `/diff`, `/branch [name]`, `/commit`               | Git workflows                                 |
-| `/undo`, `/redo`                                           | Checked text-edit restoration                 |
-| `/sessions`, `/resume [id]`, `/new`, `/history`, `/export` | Session lifecycle                             |
-| `/tools`, `/mcp [connect name]`, `/hooks`                  | Tool and extension inspection                 |
-| `/clear`                                                   | Clear display, retain conversation            |
+| Commands                                                    | Purpose                                       |
+| ----------------------------------------------------------- | --------------------------------------------- |
+| `/help`, `/status`, `/doctor`, `/exit`                      | Help, state, diagnostics, clean exit          |
+| `/auth [api-key\|oauth]`                                    | Replace API key or reauthenticate with OAuth  |
+| `/model [free\|refresh\|id]`, `/plan [free\|paid]`, `/cost` | Model choice, plan and live pricing           |
+| `/permissions [mode]`, `/config`                            | Settings                                      |
+| `/init`, `/instructions`, `/files`, `/context`, `/compact`  | Repository context                            |
+| `/question [off\|request]`, `/review [target]`              | Clarification-first work and read-only review |
+| `/git`, `/diff`, `/branch [name]`, `/commit`                | Git workflows                                 |
+| `/undo`, `/redo`                                            | Checked text-edit restoration                 |
+| `/sessions`, `/resume [id]`, `/new`, `/history`, `/export`  | Session lifecycle                             |
+| `/tools`, `/mcp [connect name]`, `/hooks`                   | Tool and extension inspection                 |
+| `/clear`                                                    | Clear display, retain conversation            |
 
 Commands not listed here are not implemented. `/feedback` is deferred; no hidden upload happens.
 

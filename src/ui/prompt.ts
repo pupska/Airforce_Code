@@ -70,11 +70,17 @@ export async function readAgentInput(
   let historyIndex = -1;
   let historyDraft = '';
   let closed = false;
+  let pasting = false;
+  let exitArmed = false;
+  let notice = '';
 
   emitKeypressEvents(input);
   input.setRawMode(true);
   input.resume();
-  output.write(`\n${theme.muted('╭─')} ${theme.strong('You')}\n`);
+  // Bracketed paste lets multi-line pastes arrive as text instead of submitting each line.
+  output.write('\x1b[?2004h');
+  const header = () => output.write(`\n${theme.muted('╭─')} ${theme.strong('You')}\n`);
+  header();
 
   const currentSuggestions = () => slashSuggestions(value, commands);
   const render = () => {
@@ -105,11 +111,13 @@ export async function readAgentInput(
         const line = crop(`  ${marker} /${command.name}${usage}  ${command.description}`);
         supportLines.push(active ? theme.strong(line) : theme.muted(line));
       }
+    } else if (notice) {
+      supportLines.push(theme.warning(crop(`  ${notice}`)));
     } else {
       supportLines.push(
         theme.muted(
           crop(
-            `  ${sanitize(context.project)}  ·  ${sanitize(context.model)}  ·  ${sanitize(context.cost)}  ·  / commands`,
+            `  ${sanitize(context.project)}  ·  ${sanitize(context.model)}  ·  ${sanitize(context.mode)}  ·  ${sanitize(context.cost)}  ·  / commands  ·  ↑ history`,
           ),
         ),
       );
@@ -127,11 +135,27 @@ export async function readAgentInput(
   };
 
   const insert = (text: string) => {
-    const safe = text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '');
+    const safe = text
+      .replace(/\r\n?/g, '\n')
+      .replace(/\t/g, '  ')
+      .replace(/[\x00-\x09\x0b-\x1f\x7f]/g, '');
     value = value.slice(0, cursor) + safe + value.slice(cursor);
     cursor += safe.length;
     selected = 0;
     historyIndex = -1;
+  };
+
+  const wordLeft = () => {
+    let i = cursor;
+    while (i > 0 && /\s/.test(value[i - 1]!)) i--;
+    while (i > 0 && !/\s/.test(value[i - 1]!)) i--;
+    return i;
+  };
+  const wordRight = () => {
+    let i = cursor;
+    while (i < value.length && /\s/.test(value[i]!)) i++;
+    while (i < value.length && !/\s/.test(value[i]!)) i++;
+    return i;
   };
 
   return new Promise<string | undefined>((resolve) => {
@@ -140,6 +164,7 @@ export async function readAgentInput(
       closed = true;
       output.off('resize', render);
       input.off('keypress', onKeypress);
+      output.write('\x1b[?2004l');
       input.setRawMode(previousRaw ?? false);
       input.pause();
       output.write('\r\x1b[J');
@@ -149,22 +174,75 @@ export async function readAgentInput(
       resolve(result);
     };
 
-    const onKeypress = (text: string | undefined, key: { name?: string; ctrl?: boolean }) => {
+    const onKeypress = (
+      text: string | undefined,
+      key: { name?: string; ctrl?: boolean; meta?: boolean; sequence?: string },
+    ) => {
+      if (key.name === 'paste-start') {
+        pasting = true;
+        return;
+      }
+      if (key.name === 'paste-end') {
+        pasting = false;
+        render();
+        return;
+      }
+      if (pasting) {
+        // Inside a paste, Enter and Tab are content, not commands.
+        if (key.name === 'return' || key.name === 'enter') insert('\n');
+        else if (key.name === 'tab') insert('  ');
+        else if (text) insert(text);
+        return;
+      }
       const suggestions = currentSuggestions();
+      const wasArmed = exitArmed;
+      exitArmed = false;
+      notice = '';
       if (key.ctrl && key.name === 'c') {
         if (value) {
           value = '';
           cursor = 0;
           selected = 0;
-          render();
-        } else finish();
+        } else if (wasArmed) {
+          finish();
+          return;
+        } else {
+          exitArmed = true;
+          notice = 'Press Ctrl+C again to exit · Ctrl+D also exits';
+        }
+        render();
         return;
       }
-      if (key.ctrl && key.name === 'u') {
+      if (key.ctrl && key.name === 'd') {
+        if (!value) {
+          finish();
+          return;
+        }
+        value = value.slice(0, cursor) + value.slice(cursor + 1);
+      } else if (key.ctrl && key.name === 'u') {
         value = value.slice(cursor);
         cursor = 0;
+      } else if (key.ctrl && key.name === 'k') {
+        value = value.slice(0, cursor);
+      } else if (key.ctrl && key.name === 'w') {
+        const start = wordLeft();
+        value = value.slice(0, start) + value.slice(cursor);
+        cursor = start;
+      } else if (key.ctrl && key.name === 'a') {
+        cursor = 0;
+      } else if (key.ctrl && key.name === 'e') {
+        cursor = value.length;
+      } else if ((key.ctrl || key.meta) && key.name === 'left') {
+        cursor = wordLeft();
+      } else if ((key.ctrl || key.meta) && key.name === 'right') {
+        cursor = wordRight();
+      } else if (key.meta && key.name === 'b') {
+        cursor = wordLeft();
+      } else if (key.meta && key.name === 'f') {
+        cursor = wordRight();
       } else if (key.ctrl && key.name === 'l') {
         output.write('\x1b[2J\x1b[H');
+        header();
       } else if (key.ctrl && key.name === 'j') {
         insert('\n');
       } else if (key.name === 'return' || key.name === 'enter') {
@@ -217,12 +295,14 @@ export async function readAgentInput(
           cursor--;
           selected = 0;
         }
-      } else if (key.name === 'delete') value = value.slice(0, cursor) + value.slice(cursor + 1);
-      else if (key.name === 'escape') {
+      } else if (key.name === 'delete') {
+        value = value.slice(0, cursor) + value.slice(cursor + 1);
+        selected = 0;
+      } else if (key.name === 'escape') {
         value = '';
         cursor = 0;
         selected = 0;
-      } else if (text && !key.ctrl) insert(text);
+      } else if (text && !key.ctrl && !key.meta) insert(text);
       render();
     };
 

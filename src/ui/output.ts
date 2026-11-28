@@ -18,6 +18,7 @@ export class Output {
   private readonly activity: ActivityIndicator;
   private readonly markdown?: MarkdownStream;
   private latestUsage?: Extract<AgentEvent, { type: 'usage' }>;
+  private request = { input: 0, output: 0, cost: 0, priced: true, startedAt: 0 };
   private shownToolOutput = 0;
   private toolOutputTruncated = false;
   constructor(readonly options: OutputOptions) {
@@ -47,6 +48,8 @@ export class Output {
     }
     if (this.options.json) return;
     if (event.type === 'agent.started') {
+      this.request = { input: 0, output: 0, cost: 0, priced: true, startedAt: Date.now() };
+      this.latestUsage = undefined;
       this.markdown?.clear();
       this.shownToolOutput = 0;
       this.toolOutputTruncated = false;
@@ -72,8 +75,9 @@ export class Output {
     }
     if (event.type === 'assistant.message') {
       const remainder = this.markdown?.flush() ?? '';
+      // Always hide the spinner first so no stale status line is left between output lines.
+      this.activity.suspend();
       if (remainder) {
-        this.activity.suspend();
         process.stdout.write(remainder);
         this.streaming = true;
       }
@@ -84,6 +88,10 @@ export class Output {
     }
     if (event.type === 'usage') {
       this.latestUsage = event;
+      this.request.input += event.input;
+      this.request.output += event.output;
+      if (event.costUsd === undefined) this.request.priced = false;
+      else this.request.cost += event.costUsd;
       return;
     }
     if (event.type === 'agent.completed') {
@@ -93,16 +101,26 @@ export class Output {
         process.stdout.write(`${remainder}\n`);
       }
       this.activity.stop();
-      if (this.latestUsage && !this.options.quiet) {
+      if (!this.options.quiet && this.request.startedAt) {
+        const seconds = Math.round((Date.now() - this.request.startedAt) / 1000);
+        const status =
+          event.status === 'completed'
+            ? this.colors.green('✓ Done')
+            : event.status === 'cancelled'
+              ? this.colors.yellow('■ Cancelled')
+              : this.colors.yellow('■ Stopped at the turn limit (raise maxTurns or continue)');
+        const parts = [`${seconds}s`];
         const usage = this.latestUsage;
-        const cost = usage.sessionPriced
-          ? `est. ${formatUsd(usage.sessionCostUsd)}`
-          : 'price unavailable';
-        process.stderr.write(
-          this.colors.dim(
-            `  Session · ${formatTokens(usage.sessionInput)} input · ${formatTokens(usage.sessionOutput)} output · ${cost}`,
-          ) + '\n',
-        );
+        if (usage) {
+          parts.push(
+            `${formatTokens(this.request.input)} in · ${formatTokens(this.request.output)} out`,
+          );
+          parts.push(this.request.priced ? `est. ${formatUsd(this.request.cost)}` : 'price n/a');
+          parts.push(
+            `session ${usage.sessionPriced ? `est. ${formatUsd(usage.sessionCostUsd)}` : `${formatTokens(usage.sessionInput + usage.sessionOutput)} tokens`}`,
+          );
+        }
+        process.stderr.write(`  ${status} ${this.colors.dim(`· ${parts.join(' · ')}`)}\n`);
       }
       return;
     }
@@ -151,17 +169,21 @@ export class Output {
     } else if (event.type === 'tool.completed') {
       this.activity.suspend();
       process.stderr.write(
-        `  ${event.ok ? '✓' : '!'} ${sanitize(event.name)}${event.ok ? '' : ` [${sanitize(event.errorCode ?? 'TOOL_RESULT_ERROR')}]: ${sanitize(event.result).slice(0, 500)}`}\n`,
+        event.ok
+          ? `  ${this.colors.green('✓')} ${this.colors.dim(sanitize(event.name))}\n`
+          : `  ${this.colors.red('✗')} ${sanitize(event.name)} ${this.colors.dim(`[${sanitize(event.errorCode ?? 'TOOL_RESULT_ERROR')}]`)} ${sanitize(event.result).replace(/\s+/g, ' ').slice(0, 300)}\n`,
       );
       this.activity.update('Working');
       this.activity.resume();
     } else if (event.type === 'context.compacted') {
       this.activity.suspend();
-      process.stderr.write(`  Context compacted: ~${event.before} → ~${event.after} tokens\n`);
+      process.stderr.write(
+        this.colors.dim(`  Context compacted: ~${event.before} → ~${event.after} tokens`) + '\n',
+      );
       this.activity.resume();
     } else if (event.type === 'warning') {
       this.activity.suspend();
-      process.stderr.write(`  Warning: ${sanitize(event.message)}\n`);
+      process.stderr.write(`  ${this.colors.yellow('!')} ${sanitize(event.message)}\n`);
       this.activity.resume();
     }
   };

@@ -1,7 +1,8 @@
 import { basename } from 'node:path';
 import type { Config } from '../config/config.js';
 import type { Session } from '../sessions/store.js';
-import { formatTokens, formatUsd } from '../models/pricing.js';
+import { formatTokens, formatUsd, shortModelPrice } from '../models/pricing.js';
+import type { Model } from '../agent/types.js';
 import { sanitize } from '../security/redact.js';
 import { panel } from './brand.js';
 import type { Theme } from './theme.js';
@@ -13,6 +14,7 @@ interface StatusOptions {
   git: string;
   contextTokens: number;
   theme: Theme;
+  model?: Model;
 }
 
 function gitSummary(status: string): { branch: string; changes: string } {
@@ -58,7 +60,8 @@ export function renderStatus(options: StatusOptions): string {
     [
       `${theme.strong(sanitize(basename(session.root) || session.root))}  ${theme.muted(sanitize(session.root))}`,
       '',
-      `${label('MODEL')}${theme.accent(sanitize(config.model ?? 'No model selected'))}`,
+      `${label('MODEL')}${theme.accent(sanitize(config.model ?? 'No model selected'))}${options.model?.free ? ` ${theme.success('FREE')}` : ''}${options.model ? theme.muted(` · ${sanitize(shortModelPrice(options.model, config.plan))} per 1M in/out`) : ''}`,
+      `${label('PLAN')}${config.plan === 'free' ? 'Free · free-tier models only' : 'Paid / pay-as-you-go'}`,
       `${label('MODE')}${options.mode}${session.questionFirst ? ' · question-first' : ''}`,
       `${label('SESSION')}${sanitize(session.title)} · ${session.id.slice(0, 8)}`,
       '',
