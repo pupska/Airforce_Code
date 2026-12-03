@@ -1,6 +1,6 @@
 {
   "name": "airforce-code",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A permission-aware coding agent for the api.airforce API",
   "repository": {
     "type": "git",
@@ -49,7 +49,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "cli-highlight": "^2.1.11",
     "commander": "^15.0.0",
-    "cross-spawn": "^7.0.6",
+    "cross-spawn": "^7.1.2",
     "diff": "^9.0.0",
     "ignore": "^7.0.9",
     "marked": "^17.0.1",

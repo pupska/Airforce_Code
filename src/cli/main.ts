@@ -37,6 +37,8 @@ import { requestDirectoryConsent } from '../ui/directory-consent.js';
 import { captureEscape } from '../ui/interrupt.js';
 import { pickSession } from '../ui/session-picker.js';
 import { startupAction } from './startup.js';
+import { Git } from '../tools/git.js';
+import { LocalExecutor } from '../tools/process.js';
 interface Options {
   prompt?: string;
   model?: string;
@@ -337,6 +339,13 @@ async function main(): Promise<void> {
         detail: config.baseUrl ?? 'Missing endpoint',
       },
     ];
+    const gitAvailable = await new Git(cwd, new LocalExecutor()).available();
+    // Git is optional, so a missing Git never fails the doctor check.
+    checks.push({
+      name: 'git',
+      ok: true,
+      detail: gitAvailable ? 'installed' : 'not installed · optional, Git features are off',
+    });
     if (config.baseUrl && apiKey) {
       try {
         const models = await new AirforceProvider(config, credentials ?? apiKey).models();

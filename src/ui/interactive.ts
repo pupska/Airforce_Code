@@ -7,6 +7,7 @@ import type { Runtime } from '../agent/runtime.js';
 import type { Session } from '../sessions/store.js';
 import { newSession } from '../sessions/store.js';
 import { slashCommands, parseSlash, commandCategories } from '../cli/commands.js';
+import { GIT_NOT_INSTALLED_HELP } from '../tools/git.js';
 import { pickModel, modelDetails } from './model-picker.js';
 import { Output } from './output.js';
 import { estimateTokens } from '../context/manager.js';
@@ -103,6 +104,10 @@ export async function interactive(o: InteractiveOptions): Promise<Session | unde
       const definition = slashCommands.find((c) => c.name === command.name);
       if (!definition) {
         out.print(`Unknown command /${command.name}. Use /help.`);
+        continue;
+      }
+      if (['git', 'diff', 'branch', 'commit', 'review'].includes(command.name) && !r.gitAvailable) {
+        out.print(theme.warning(`  ${GIT_NOT_INSTALLED_HELP}`));
         continue;
       }
       if (definition.prompt) {

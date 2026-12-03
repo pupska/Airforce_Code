@@ -4,13 +4,29 @@ import type { ToolRegistry } from './registry.js';
 import type { Session } from '../sessions/store.js';
 import type { FileEditor } from './files.js';
 import { AirforceError } from '../utils/errors.js';
+export const GIT_NOT_INSTALLED = 'Git not installed';
+export const GIT_NOT_INSTALLED_HELP =
+  'Git is not installed or not on PATH, so Git features are turned off. Everything else works. Install Git from https://git-scm.com/downloads and restart Airforce to enable them.';
 export class Git {
+  private availability?: Promise<boolean>;
   constructor(
     readonly root: string,
     private readonly executor: Executor,
     private readonly excludedPaths: string[] = [],
   ) {}
-  run(args: string[], signal = AbortSignal.timeout(15000)): Promise<ProcessResult> {
+  /** Whether a working git executable exists. Checked once and cached; Git is optional. */
+  available(): Promise<boolean> {
+    this.availability ??= this.executor
+      .run('git', ['--version'], this.root, AbortSignal.timeout(10000), 10000)
+      .then(
+        (result) => result.exitCode === 0,
+        () => false,
+      );
+    return this.availability;
+  }
+  async run(args: string[], signal = AbortSignal.timeout(15000)): Promise<ProcessResult> {
+    if (!(await this.available()))
+      throw new AirforceError(GIT_NOT_INSTALLED_HELP, 'GIT_UNAVAILABLE');
     const safeArgs = [...args];
     // Pathspec filtering happens before content reaches the model or terminal.
     if (
@@ -56,9 +72,15 @@ export class Git {
       signal,
     );
   }
+  /** Short status for display. Never throws: Git is optional. */
   async status(): Promise<string> {
-    const result = await this.run(['status', '--short', '--branch']);
-    return result.exitCode === 0 ? result.stdout : 'Not a Git repository';
+    if (!(await this.available())) return GIT_NOT_INSTALLED;
+    try {
+      const result = await this.run(['status', '--short', '--branch']);
+      return result.exitCode === 0 ? result.stdout : 'Not a Git repository';
+    } catch {
+      return 'Git status unavailable';
+    }
   }
 }
 export function registerGitTools(

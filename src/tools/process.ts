@@ -122,7 +122,15 @@ export class LocalExecutor implements Executor {
       }
       child.on('error', (e) => {
         cleanup();
-        reject(new AirforceError(`Cannot execute ${command}: ${e.message}`, 'COMMAND'));
+        const missing = (e as NodeJS.ErrnoException).code === 'ENOENT';
+        reject(
+          new AirforceError(
+            missing
+              ? `Cannot execute ${command}: it is not installed or not on PATH.`
+              : `Cannot execute ${command}: ${e.message}`,
+            missing ? 'COMMAND_NOT_FOUND' : 'COMMAND',
+          ),
+        );
       });
       child.on('close', (code) => {
         cleanup();

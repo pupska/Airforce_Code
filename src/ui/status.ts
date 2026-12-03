@@ -18,8 +18,10 @@ interface StatusOptions {
 }
 
 function gitSummary(status: string): { branch: string; changes: string } {
-  if (status.trim() === 'Not a Git repository')
-    return { branch: 'Not a Git repository', changes: '' };
+  if (
+    ['Not a Git repository', 'Git not installed', 'Git status unavailable'].includes(status.trim())
+  )
+    return { branch: status.trim(), changes: '' };
   const lines = status.trimEnd().split('\n');
   const branch = (lines.shift() ?? '').replace(/^##\s*/, '') || 'Detached HEAD';
   let staged = 0;
@@ -53,7 +55,9 @@ export function renderStatus(options: StatusOptions): string {
   const edits = session.edits.filter((edit) => edit.state === 'applied' && !edit.undone).length;
   const cost = session.usage.priced
     ? `est. ${formatUsd(session.usage.costUsd)}`
-    : 'price unavailable';
+    : session.usage.inputTokens + session.usage.outputTokens
+      ? 'price unavailable'
+      : '$0.00';
   const label = (value: string) => theme.muted(value.padEnd(12));
   return panel(
     'Airforce Code status',

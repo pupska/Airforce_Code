@@ -2,6 +2,13 @@
 
 All user-visible changes are documented here. Versions follow Semantic Versioning.
 
+## [1.2.1] - 2026-12-03
+
+- Git is now optional. Airforce Code starts, runs tasks and works normally on machines without Git (previously it exited with `Cannot execute git: spawn git ENOENT`, which was common on Windows). Without Git, the Git tools are not offered to the model, `/git`, `/diff`, `/branch`, `/commit` and `/review` explain how to enable them, and the workspace card, `/status` and `airforce doctor` show "Git not installed".
+- Report a missing executable as `[COMMAND_NOT_FOUND]` with a plain explanation instead of a raw `spawn ENOENT` error.
+- Security: update `cross-spawn` to 7.1.2 to fix a critical command-injection advisory affecting batch files on Windows (GHSA-ghv9-86vm-4v8m). This advisory blocked the 1.2.0 publish, so 1.2.1 is the first release that contains the 1.2.0 changes.
+- `/status` shows `$0.00` instead of "price unavailable" for a session with no usage yet.
+
 ## [1.2.0] - 2026-11-28
 
 ### Pricing and models

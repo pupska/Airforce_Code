@@ -4,7 +4,7 @@ A permission-aware coding agent for your terminal, powered by a configurable **a
 
 ## Install and run
 
-Requires Node.js 24 or newer.
+Requires Node.js 24 or newer. Git is optional: without it, Airforce Code works normally and only the Git features (`/git`, `/diff`, `/commit`, Git tools) are turned off.
 **WARNING:** The application was originally tested on Linux (Fedora), we do NOT know if Windows and MacOS work just yet.
 Please be aware of this when installing Airforce Code. We recommend WSL on Windows if it doesn't work.
 
